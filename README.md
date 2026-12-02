@@ -44,7 +44,7 @@ The downloadable build requires **macOS 15.4 or later** and an **Apple silicon M
 
 1. Quit any mixer that is already controlling per-app audio.
 2. [Download FineTune-Local.zip](https://github.com/sombolian/finetune-local/releases/latest/download/FineTune-Local.zip), unzip it, and move **FineTune Local.app** to **Applications**.
-3. Open the app and allow **System Audio Recording** when macOS asks. Click the FineTune Local icon in your menu bar. Apps appear as they play audio.
+3. Open the app and allow **System Audio Recording** when macOS asks. Click the FineTune Local icon in your menu bar. Apps with audio clients appear automatically and stay listed while open, including during playback pauses.
 
 The release is ad hoc signed and has no Apple notarization ticket. If macOS blocks the first launch, check the SHA-256 file attached to the release and see Apple’s instructions for opening a trusted download. [Apple Support](https://support.apple.com/en-us/102445)
 

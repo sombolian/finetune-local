@@ -407,37 +407,43 @@ final class AudioEngine {
         processMonitor.activeApps
     }
 
-    // MARK: - Displayable Apps (Active + Pinned Inactive)
+    // MARK: - Displayable Apps
 
-    /// Combined list of active apps and pinned inactive apps for UI display.
-    /// Pinned apps appear first (sorted alphabetically), then unpinned active apps (sorted alphabetically).
+    private var appsWithLiveControls: [AudioApp] {
+        let streaming = apps
+        let streamingIDs = Set(streaming.map(\.id))
+        return streaming + processMonitor.idleApps.filter {
+            !streamingIDs.contains($0.id) && taps[$0.id] != nil && appDeviceRouting[$0.id] != nil
+        }
+    }
+
+    func appWithLiveControls(identifier: String) -> AudioApp? {
+        appsWithLiveControls.first { $0.persistenceIdentifier == identifier }
+    }
+
+    /// An idle app remains visible while it is open. If its tap expires, settings
+    /// made from the idle row are saved for the next playback.
     var displayableApps: [DisplayableApp] {
-        let activeApps = apps
-            .filter { !appListCoordinator.isIgnored(identifier: $0.persistenceIdentifier) }
-        let activeIdentifiers = Set(activeApps.map { $0.persistenceIdentifier })
-
-        // Get pinned apps that are not currently active
-        let pinnedInactiveInfos = appListCoordinator.pinnedAppInfo()
-            .filter { !activeIdentifiers.contains($0.persistenceIdentifier) }
-
-        // Pinned active apps (sorted alphabetically)
-        let pinnedActive = activeApps
-            .filter { appListCoordinator.isPinned(identifier: $0.persistenceIdentifier) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            .map { DisplayableApp.active($0) }
-
-        // Pinned inactive apps (sorted alphabetically)
-        let pinnedInactive = pinnedInactiveInfos
+        let live = appsWithLiveControls.map(DisplayableApp.active)
+        let liveIdentifiers = Set(live.map(\.id))
+        let idle = processMonitor.idleApps
+            .filter { !liveIdentifiers.contains($0.persistenceIdentifier) }
+            .map(DisplayableApp.idle)
+        let open = (live + idle)
+            .filter { !appListCoordinator.isIgnored(identifier: $0.id) }
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
-            .map { DisplayableApp.pinnedInactive($0) }
+        let openIdentifiers = Set(open.map(\.id))
+        let pinnedClosed = appListCoordinator.pinnedAppInfo()
+            .filter {
+                !openIdentifiers.contains($0.persistenceIdentifier)
+                    && !appListCoordinator.isIgnored(identifier: $0.persistenceIdentifier)
+            }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+            .map(DisplayableApp.pinnedInactive)
 
-        // Unpinned active apps (sorted alphabetically)
-        let unpinnedActive = activeApps
-            .filter { !appListCoordinator.isPinned(identifier: $0.persistenceIdentifier) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            .map { DisplayableApp.active($0) }
-
-        return pinnedActive + pinnedInactive + unpinnedActive
+        return open.filter { appListCoordinator.isPinned(identifier: $0.id) }
+            + pinnedClosed
+            + open.filter { !appListCoordinator.isPinned(identifier: $0.id) }
     }
 
     // MARK: - Pinning

@@ -57,4 +57,14 @@ import Testing
         #expect(remainingStudio.processObjectIDs == [102, 103, 104, 105])
     }
 
+    @Test("An app stays listed after its audio clients vanish and is removed when it quits")
+    func openAppOutlivesItsCoreAudioClients() {
+        let app = AudioApp(id: -1, processObjectIDs: [101], name: "Google Chrome", icon: NSImage(), bundleID: "com.google.Chrome")
+        let open: Set<String> = ["com.google.Chrome"]
+        let paused = AudioProcessMonitor.retainIdleApps([app], streamingApps: [], openBundleIDs: open)
+        #expect(paused.map(\.id) == [app.id])
+        #expect(AudioProcessMonitor.retainIdleApps(paused, streamingApps: [app], openBundleIDs: open).isEmpty)
+        #expect(AudioProcessMonitor.retainIdleApps(paused, streamingApps: [], openBundleIDs: []).isEmpty)
+    }
+
 }

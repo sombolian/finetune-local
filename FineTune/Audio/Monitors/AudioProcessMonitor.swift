@@ -14,6 +14,7 @@ private struct AppFingerprint: Hashable {
 @MainActor
 final class AudioProcessMonitor: AudioProcessMonitoring {
     private(set) var activeApps: [AudioApp] = []
+    private(set) var idleApps: [AudioApp] = []
     var onAppsChanged: (([AudioApp]) -> Void)?
 
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "FineTune", category: "AudioProcessMonitor")
@@ -82,6 +83,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
     private var monitoredProcesses: Set<AudioObjectID> = []
     private var appIDsByBundle: [String: pid_t] = [:]
     private var periodicRefreshTask: Task<Void, Never>?
+    private var applicationTerminationObserver: NSObjectProtocol?
 
     private var processListAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyProcessObjectList,
@@ -142,6 +144,18 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             let order = $0.name.localizedCaseInsensitiveCompare($1.name)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
+    }
+
+    static func retainIdleApps(_ candidates: [AudioApp], streamingApps: [AudioApp], openBundleIDs: Set<String>) -> [AudioApp] {
+        let streamingIDs = Set(streamingApps.map(\.id))
+        var idleByID: [pid_t: AudioApp] = [:]
+        for app in candidates {
+            guard let bundleID = app.bundleID,
+                  openBundleIDs.contains(bundleID),
+                  !streamingIDs.contains(app.id) else { continue }
+            idleByID[app.id] = app
+        }
+        return Array(idleByID.values)
     }
 
     /// Function type for the private responsibility API
@@ -221,6 +235,18 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             logger.error("Failed to add process list listener: \(status)")
         }
 
+        // A quiet app can quit without sending a Core Audio notification.
+        applicationTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.processListListenerBlock != nil else { return }
+                self.refresh()
+            }
+        }
+
         // Initial refresh
         refresh()
 
@@ -234,6 +260,11 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
         periodicRefreshTask?.cancel()
         periodicRefreshTask = nil
+        if let applicationTerminationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(applicationTerminationObserver)
+            self.applicationTerminationObserver = nil
+        }
+        idleApps = []
 
         // Remove process list listener
         if let block = processListListenerBlock {
@@ -276,10 +307,11 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             let myPID = ProcessInfo.processInfo.processIdentifier
 
             var appsByPID: [pid_t: AudioApp] = [:]
+            var streamingClientIDs: Set<AudioObjectID> = []
 
             for objectID in processIDs {
                 guard let pid = try? objectID.readProcessPID(), pid != myPID else { continue }
-                guard objectID.readProcessIsRunning() else { continue }
+                let isStreaming = objectID.readProcessIsRunning()
 
                 // Try to find the parent app (for helper processes like Safari Graphics and Media)
                 let directApp = runningAppsByPID[pid]
@@ -309,6 +341,11 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
                 // Skip system daemons (siri, coreaudio, etc.) - they shouldn't appear in the apps list
                 if isSystemDaemon(bundleID: bundleID, name: name) { continue }
+                if isStreaming {
+                    streamingClientIDs.insert(objectID)
+                } else if resolvedApp == nil && parentBundle == nil {
+                    continue
+                }
 
                 // Merge helper process objectIDs into parent app entry
                 if let existing = appsByPID[parentPID] {
@@ -340,7 +377,21 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             // Update per-process listeners
             updateProcessListeners(for: processIDs)
 
-            let sorted = Self.groupRunningApps(Array(appsByPID.values), bundleIDs: &appIDsByBundle)
+            let registeredApps = Self.groupRunningApps(Array(appsByPID.values), bundleIDs: &appIDsByBundle)
+            let sorted = registeredApps.compactMap { app -> AudioApp? in
+                let streamingIDs = app.processObjectIDs.filter { streamingClientIDs.contains($0) }
+                guard !streamingIDs.isEmpty else { return nil }
+                return AudioApp(
+                    id: app.id,
+                    processObjectIDs: streamingIDs,
+                    name: app.name,
+                    icon: app.icon,
+                    bundleID: app.bundleID,
+                    isHelperBacked: app.isHelperBacked
+                )
+            }
+            let openBundleIDs = Set(topLevelAppsByURL.values.compactMap(\.bundleIdentifier))
+            idleApps = Self.retainIdleApps(idleApps + activeApps + registeredApps, streamingApps: sorted, openBundleIDs: openBundleIDs)
 
             // Only fire callback if the app list actually changed (avoids churn from periodic refresh)
             let oldSet = Set(activeApps.map { AppFingerprint(pid: $0.id, objectIDs: $0.processObjectIDs) })

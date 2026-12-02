@@ -175,7 +175,7 @@ struct MenuBarPopupView: View {
                 selectedRow = navModel.defaultFocus(defaultOutputUID: currentDefaultDeviceUID())
             }
         }
-        .onChange(of: audioEngine.apps) { _, _ in
+        .onChange(of: audioEngine.displayableApps.map(\.id)) { _, _ in
             syncNavOrder()
         }
         .onChange(of: isEditingDevicePriority) { _, editing in
@@ -772,7 +772,7 @@ struct MenuBarPopupView: View {
             LazyVGrid(columns: appEditColumns, spacing: DesignTokens.Spacing.xs) {
                 ForEach(audioEngine.displayableApps) { displayableApp in
                     switch displayableApp {
-                    case .active(let app):
+                    case .active(let app), .idle(let app):
                         AppEditRow(
                             icon: app.icon,
                             name: app.name,
@@ -844,6 +844,14 @@ struct MenuBarPopupView: View {
                 switch displayableApp {
                 case .active(let app):
                     activeAppRow(app: app, displayableApp: displayableApp, userPresets: presets, scrollProxy: scrollProxy)
+
+                case .idle(let app):
+                    let info = PinnedAppInfo(
+                        persistenceIdentifier: app.persistenceIdentifier,
+                        displayName: app.name,
+                        bundleID: app.bundleID
+                    )
+                    inactiveAppRow(info: info, displayableApp: displayableApp, userPresets: presets, scrollProxy: scrollProxy)
 
                 case .pinnedInactive(let info):
                     inactiveAppRow(info: info, displayableApp: displayableApp, userPresets: presets, scrollProxy: scrollProxy)
@@ -1312,7 +1320,7 @@ struct MenuBarPopupView: View {
         let delta = step * Double(direction)
         switch target {
         case .app(let persistenceID):
-            if let app = audioEngine.apps.first(where: { $0.persistenceIdentifier == persistenceID }) {
+            if let app = audioEngine.appWithLiveControls(identifier: persistenceID) {
                 applyAppVolumeStep(
                     currentGain: audioEngine.currentVolume(for: app),
                     currentMute: audioEngine.isMuted(for: app),
@@ -1380,7 +1388,7 @@ struct MenuBarPopupView: View {
         guard let target else { return .ignored }
         switch target {
         case .app(let persistenceID):
-            if let app = audioEngine.apps.first(where: { $0.persistenceIdentifier == persistenceID }) {
+            if let app = audioEngine.appWithLiveControls(identifier: persistenceID) {
                 audioEngine.toggleMute(for: app)
                 return .handled
             }

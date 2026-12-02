@@ -115,6 +115,7 @@ final class RecordingProcessTapController: ProcessTapControlling {
 @MainActor
 final class StubProcessMonitor: AudioProcessMonitoring {
     var activeApps: [AudioApp] = []
+    var idleApps: [AudioApp] = []
     var onAppsChanged: (([AudioApp]) -> Void)?
     func start() {}
     func stop() {}
@@ -214,6 +215,52 @@ private final class TapBox {
 @Suite("AudioEngine.tapInitialState — first-sound fix (PR-1)")
 @MainActor
 struct AudioEngineTapInitialStateTests {
+
+    @Test("An open app remains adjustable after its audio stream stops")
+    func idleAppStaysVisibleAndUsesItsExistingTap() throws {
+        let fix = makeFixture()
+        fix.deviceVolume.defaultDeviceUID = fix.device.uid
+        fix.engine.setMute(for: fix.app, to: false)
+        let tap = try #require(fix.lastTap())
+
+        fix.processMonitor.activeApps = []
+        fix.processMonitor.idleApps = [fix.app]
+        fix.processMonitor.onAppsChanged?([])
+
+        let row = try #require(fix.engine.displayableApps.first)
+        #expect(row.id == fix.app.persistenceIdentifier)
+        guard case .active(let app) = row else {
+            Issue.record("The idle app still has a tap, so its controls should use it")
+            return
+        }
+        fix.engine.setVolume(for: app, to: 0.32)
+        fix.engine.setMute(for: app, to: true)
+        #expect(fix.lastTap() === tap)
+        #expect(tap.volume == 0.32)
+        #expect(tap.isMuted)
+    }
+
+    @Test("A quiet registered app can be configured without creating a tap")
+    func idleAppIsVisibleWithoutATap() throws {
+        let fix = makeFixture()
+        fix.processMonitor.activeApps = []
+        fix.processMonitor.idleApps = [fix.app]
+        let row = try #require(fix.engine.displayableApps.first)
+        #expect(row.id == fix.app.persistenceIdentifier)
+        #expect(fix.lastTap() == nil)
+
+        fix.engine.setVolumeForInactive(identifier: row.id, to: 0.43)
+        fix.engine.setMuteForInactive(identifier: row.id, to: true)
+        fix.deviceVolume.defaultDeviceUID = fix.device.uid
+        fix.processMonitor.idleApps = []
+        fix.processMonitor.activeApps = [fix.app]
+        fix.processMonitor.onAppsChanged?([fix.app])
+
+        let tap = try #require(fix.lastTap())
+        #expect(tap.volume == 0.43)
+        #expect(tap.isMuted)
+        #expect(fix.engine.displayableApps.count == 1)
+    }
 
     @Test("Muting an active app retries a missing tap and preserves its volume")
     func muteRetriesMissingTap() throws {

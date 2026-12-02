@@ -23,6 +23,10 @@ final class AudioEngine {
 
     private var taps: [pid_t: any ProcessTapControlling] = [:]
     private var rebuildingTapPIDs: Set<pid_t> = []
+    @ObservationIgnored private var lastSignalByApp: [String: UInt64] = [:]
+    @ObservationIgnored private var audioActivityTask: Task<Void, Never>?
+    private var recentlyPlayingAppIDs: Set<String> = []
+    private static let recentAudioWindow = AudioConvertNanosToHostTime(90_000_000_000)
 
     /// Factory for creating tap controllers. Overridable for testing.
     private let tapFactory: @MainActor (AudioApp, [String], String?) throws -> any ProcessTapControlling
@@ -353,6 +357,8 @@ final class AudioEngine {
         processMonitor.onAppsChanged = { [weak self] apps in
             self?.updateTapApplications(apps)
             self?.applyPersistedSettings()
+            self?.refreshRecentAudio()
+            self?.startAudioActivityMonitor()
             self?.scheduleStaleCleanup()
         }
 
@@ -421,13 +427,20 @@ final class AudioEngine {
         appsWithLiveControls.first { $0.persistenceIdentifier == identifier }
     }
 
-    /// An idle app remains visible while it is open. If its tap expires, settings
-    /// made from the idle row are saved for the next playback.
+    /// Keep recent apps adjustable between streams. Pinned apps remain visible.
     var displayableApps: [DisplayableApp] {
-        let live = appsWithLiveControls.map(DisplayableApp.active)
+        let live = appsWithLiveControls
+            .filter {
+                recentlyPlayingAppIDs.contains($0.persistenceIdentifier)
+                    || appListCoordinator.isPinned(identifier: $0.persistenceIdentifier)
+            }
+            .map(DisplayableApp.active)
         let liveIdentifiers = Set(live.map(\.id))
         let idle = processMonitor.idleApps
-            .filter { !liveIdentifiers.contains($0.persistenceIdentifier) }
+            .filter {
+                recentlyPlayingAppIDs.contains($0.persistenceIdentifier)
+                    && !liveIdentifiers.contains($0.persistenceIdentifier)
+            }
             .map(DisplayableApp.idle)
         let open = (live + idle)
             .filter { !appListCoordinator.isIgnored(identifier: $0.id) }
@@ -561,6 +574,47 @@ final class AudioEngine {
         taps[app.id]?.audioLevel ?? 0
     }
 
+    func refreshRecentAudio(atHostTime now: UInt64 = AudioGetCurrentHostTime()) {
+        let cutoff = now - min(now, Self.recentAudioWindow)
+        var signals: [String: UInt64] = [:]
+        for app in apps + processMonitor.idleApps {
+            let identifier = app.persistenceIdentifier
+            let tap = taps[app.id]
+            let signal = if let tap, tap.app.persistenceIdentifier == identifier {
+                tap.lastSignalHostTime
+            } else {
+                UInt64(0)
+            }
+            let last = max(signal, lastSignalByApp[identifier] ?? 0)
+            if last != 0 && last >= cutoff {
+                signals[identifier] = last
+            }
+        }
+        lastSignalByApp = signals
+
+        let identifiers = Set(signals.keys)
+        if recentlyPlayingAppIDs != identifiers {
+            recentlyPlayingAppIDs = identifiers
+        }
+    }
+
+    private func startAudioActivityMonitor() {
+        guard audioActivityTask == nil else { return }
+        guard !apps.isEmpty || !recentlyPlayingAppIDs.isEmpty else { return }
+
+        audioActivityTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled else { return }
+                self.refreshRecentAudio()
+                if self.apps.isEmpty && self.recentlyPlayingAppIDs.isEmpty {
+                    self.audioActivityTask = nil
+                    return
+                }
+            }
+        }
+    }
+
     func start() {
         // Monitors have internal guards against double-starting
         if permission.status == .authorized {
@@ -568,6 +622,7 @@ final class AudioEngine {
         }
         deviceMonitor.start()
         applyPersistedSettings()
+        startAudioActivityMonitor()
         if permission.status == .authorized {
             startHealthMonitor()
         }
@@ -582,6 +637,10 @@ final class AudioEngine {
 
     func stop() {
         stopHealthMonitor()
+        audioActivityTask?.cancel()
+        audioActivityTask = nil
+        lastSignalByApp.removeAll()
+        recentlyPlayingAppIDs.removeAll()
         processMonitor.stop()
         deviceMonitor.stop()
         for tap in taps.values {

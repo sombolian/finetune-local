@@ -60,6 +60,7 @@ final class ProcessTapController: ProcessTapControlling {
     private nonisolated let appMute = Atomic<Bool>(false)
     private nonisolated let primaryAudioLevel = Atomic<Float>(0)
     private nonisolated let secondaryAudioLevel = Atomic<Float>(0)
+    private nonisolated let lastInputSignal = Atomic<UInt64>(0)
     // Device volume compensation removed — was dead code (always 1.0).
     // If implementing, ensure both primary and secondary callbacks disable
     // compensation during crossfade to avoid gain jumps (RT-013).
@@ -168,6 +169,9 @@ final class ProcessTapController: ProcessTapControlling {
         return crossfadeState.isActive ? max(primary, secondaryAudioLevel.load(ordering: .relaxed)) : primary
     }
 
+    var lastSignalHostTime: UInt64 {
+        lastInputSignal.load(ordering: .relaxed)
+    }
 
     private static let hostTimeNanosScale: Double = {
         var info = mach_timebase_info_data_t()
@@ -606,6 +610,7 @@ final class ProcessTapController: ProcessTapControlling {
         _activationHostTime = mach_absolute_time()
         _hasRenderedAudio = false
         primaryAudioLevel.store(0, ordering: .relaxed)
+        lastInputSignal.store(0, ordering: .relaxed)
 
         // Create process tap. Prefer stream-specific tap for multichannel devices to avoid
         // stereo matrix attenuation on interfaces with many output channels.
@@ -1518,7 +1523,8 @@ final class ProcessTapController: ProcessTapControlling {
         to outputBufferList: UnsafeMutablePointer<AudioBufferList>,
         callbackID: UInt32
     ) {
-        _lastRenderHostTime = mach_absolute_time()
+        let hostTime = mach_absolute_time()
+        _lastRenderHostTime = hostTime
         _hasRenderedAudio = true
 
         let roles = callbackIDs.load(ordering: .acquiring)
@@ -1551,6 +1557,9 @@ final class ProcessTapController: ProcessTapControlling {
         }
 
         let (rawPeak, totalSamplesThisBuffer) = Self.inputPeak(inputBuffers)
+        if rawPeak >= Self.outputGateSilenceThreshold {
+            lastInputSignal.store(hostTime, ordering: .relaxed)
+        }
 
         if isSecondary {
             // Only the secondary callback advances crossfade progress (single-writer pattern).

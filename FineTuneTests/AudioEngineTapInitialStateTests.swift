@@ -55,6 +55,7 @@ final class RecordingProcessTapController: ProcessTapControlling {
     var currentDeviceVolume: Float = 1.0
     var isDeviceMuted: Bool = false
     var audioLevel: Float { 0 }
+    var lastSignalHostTime: UInt64 = 0
     private(set) var currentDeviceUIDs: [String]
     var currentDeviceUID: String? { currentDeviceUIDs.first }
     var tapSourceDeviceUID: String? = nil
@@ -216,16 +217,37 @@ private final class TapBox {
 @MainActor
 struct AudioEngineTapInitialStateTests {
 
-    @Test("An open app remains adjustable after its audio stream stops")
+    @Test("An open app with a registered but silent audio stream stays out of the mixer")
+    func silentStreamStaysHidden() throws {
+        let fix = makeFixture()
+        fix.deviceVolume.defaultDeviceUID = fix.device.uid
+        fix.processMonitor.onAppsChanged?([fix.app])
+        _ = try #require(fix.lastTap())
+
+        #expect(fix.engine.displayableApps.isEmpty)
+
+        fix.processMonitor.activeApps = []
+        fix.processMonitor.idleApps = [fix.app]
+        fix.processMonitor.onAppsChanged?([])
+        #expect(fix.engine.displayableApps.isEmpty)
+    }
+
+    @Test("An app remains adjustable briefly after playback stops and then leaves the mixer")
     func idleAppStaysVisibleAndUsesItsExistingTap() throws {
         let fix = makeFixture()
         fix.deviceVolume.defaultDeviceUID = fix.device.uid
         fix.engine.setMute(for: fix.app, to: false)
         let tap = try #require(fix.lastTap())
+        let playedAt = AudioGetCurrentHostTime()
+        tap.lastSignalHostTime = playedAt
+        fix.engine.refreshRecentAudio(atHostTime: playedAt)
+        #expect(fix.engine.displayableApps.first?.id == fix.app.persistenceIdentifier)
 
         fix.processMonitor.activeApps = []
         fix.processMonitor.idleApps = [fix.app]
         fix.processMonitor.onAppsChanged?([])
+        tap.lastSignalHostTime = 0
+        fix.engine.refreshRecentAudio(atHostTime: playedAt + AudioConvertNanosToHostTime(89_000_000_000))
 
         let row = try #require(fix.engine.displayableApps.first)
         #expect(row.id == fix.app.persistenceIdentifier)
@@ -238,13 +260,25 @@ struct AudioEngineTapInitialStateTests {
         #expect(fix.lastTap() === tap)
         #expect(tap.volume == 0.32)
         #expect(tap.isMuted)
+
+        fix.engine.refreshRecentAudio(atHostTime: playedAt + AudioConvertNanosToHostTime(91_000_000_000))
+        #expect(fix.engine.displayableApps.isEmpty)
+
+        fix.processMonitor.idleApps = []
+        fix.processMonitor.activeApps = [fix.app]
+        let resumedAt = playedAt + AudioConvertNanosToHostTime(92_000_000_000)
+        tap.lastSignalHostTime = resumedAt
+        fix.engine.refreshRecentAudio(atHostTime: resumedAt)
+        #expect(fix.engine.displayableApps.first?.id == fix.app.persistenceIdentifier)
+        #expect(tap.isMuted)
     }
 
-    @Test("A quiet registered app can be configured without creating a tap")
-    func idleAppIsVisibleWithoutATap() throws {
+    @Test("A pinned app remains adjustable without playing audio or creating a tap")
+    func pinnedAppIsVisibleWithoutATap() throws {
         let fix = makeFixture()
         fix.processMonitor.activeApps = []
         fix.processMonitor.idleApps = [fix.app]
+        fix.engine.pinApp(fix.app)
         let row = try #require(fix.engine.displayableApps.first)
         #expect(row.id == fix.app.persistenceIdentifier)
         #expect(fix.lastTap() == nil)

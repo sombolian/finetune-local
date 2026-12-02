@@ -13,6 +13,7 @@ protocol ProcessTapControlling: AnyObject, Sendable {
     var currentDeviceVolume: Float { get set }
     var isDeviceMuted: Bool { get set }
     var audioLevel: Float { get }
+    var lastSignalHostTime: UInt64 { get }
     var currentDeviceUID: String? { get }
     var currentDeviceUIDs: [String] { get }
 

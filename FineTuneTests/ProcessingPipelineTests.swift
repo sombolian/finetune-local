@@ -162,6 +162,28 @@ struct InputPeakTests {
 @Suite("ProcessTapController — live mute")
 @MainActor
 struct LiveMuteTests {
+    @Test("Only a real input signal updates playback activity, even when the app is muted")
+    func playbackActivityTracksSignalBeforeMute() {
+        let app = AudioApp(id: 1, processObjectIDs: [], name: "Test", icon: .init(size: .zero), bundleID: "test.activity")
+        let controller = ProcessTapController(app: app, targetDeviceUID: "test")
+        let input = TestABL(buffers: [(channels: 2, frames: 512)])
+        let output = TestABL(buffers: [(channels: 2, frames: 512)])
+
+        controller.isMuted = true
+        controller.processAudioCallback(input.pointer, to: output.pointer, callbackID: 0)
+        #expect(controller.lastSignalHostTime == 0)
+
+        input.data(at: 0)[1] = 0.08
+        controller.processAudioCallback(input.pointer, to: output.pointer, callbackID: 0)
+        let playedAt = controller.lastSignalHostTime
+        #expect(playedAt > 0)
+        #expect(controller.audioLevel == 0)
+
+        input.data(at: 0)[1] = 0
+        controller.processAudioCallback(input.pointer, to: output.pointer, callbackID: 0)
+        #expect(controller.lastSignalHostTime == playedAt)
+    }
+
     @Test("Right-only playback reaches the stereo output after the gate opens")
     func rightOnlyPlayback() {
         let app = AudioApp(id: 1, processObjectIDs: [], name: "Test", icon: .init(size: .zero), bundleID: "test.right")

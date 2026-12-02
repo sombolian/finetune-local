@@ -34,6 +34,7 @@ FineTune Local is a volume mixer for Mac, similar to EarTrumpet on Windows. Turn
 ## Features
 
 - **Per-app volume and mute.** Set each app’s volume independently. Unmute restores the app’s previous level.
+- **Recently playing apps.** The mixer shows apps playing audio and keeps them available for 90 seconds after playback stops. Pin apps you want to keep in the list.
 - **One row per app.** Windows and identifiable audio helpers share the parent app’s name, icon, volume, and mute setting. Multiple Roblox Studio windows share one row, and Discord renderer audio appears under Discord.
 - **Live output meters.** A green meter fills from the bottom beside each app. It reflects the app’s output after its volume and mute controls.
 - **Audio routing, EQ, and shortcuts.** Send apps to different audio devices, use the 10-band equalizer and AutoEQ, and bind shortcuts for volume or mute.
@@ -44,7 +45,7 @@ The downloadable build requires **macOS 15.4 or later** and an **Apple silicon M
 
 1. Quit any mixer that is already controlling per-app audio.
 2. [Download FineTune-Local.zip](https://github.com/sombolian/finetune-local/releases/latest/download/FineTune-Local.zip), unzip it, and move **FineTune Local.app** to **Applications**.
-3. Open the app and allow **System Audio Recording** when macOS asks. Click the FineTune Local icon in your menu bar. Apps with audio clients appear automatically and stay listed while open, including during playback pauses.
+3. Open the app and allow **System Audio Recording** when macOS asks. Click the FineTune Local icon in your menu bar. Apps appear when they play audio.
 
 The release is ad hoc signed and has no Apple notarization ticket. If macOS blocks the first launch, check the SHA-256 file attached to the release and see Apple’s instructions for opening a trusted download. [Apple Support](https://support.apple.com/en-us/102445)
 

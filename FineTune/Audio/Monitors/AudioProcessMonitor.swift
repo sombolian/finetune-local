@@ -307,11 +307,9 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             let myPID = ProcessInfo.processInfo.processIdentifier
 
             var appsByPID: [pid_t: AudioApp] = [:]
-            var streamingClientIDs: Set<AudioObjectID> = []
-
             for objectID in processIDs {
-                guard let pid = try? objectID.readProcessPID(), pid != myPID else { continue }
-                let isStreaming = objectID.readProcessIsRunning()
+                guard let pid = try? objectID.readProcessPID(), pid != myPID,
+                      objectID.readProcessIsRunning() else { continue }
 
                 // Try to find the parent app (for helper processes like Safari Graphics and Media)
                 let directApp = runningAppsByPID[pid]
@@ -341,11 +339,6 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
                 // Skip system daemons (siri, coreaudio, etc.) - they shouldn't appear in the apps list
                 if isSystemDaemon(bundleID: bundleID, name: name) { continue }
-                if isStreaming {
-                    streamingClientIDs.insert(objectID)
-                } else if resolvedApp == nil && parentBundle == nil {
-                    continue
-                }
 
                 // Merge helper process objectIDs into parent app entry
                 if let existing = appsByPID[parentPID] {
@@ -377,21 +370,9 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             // Update per-process listeners
             updateProcessListeners(for: processIDs)
 
-            let registeredApps = Self.groupRunningApps(Array(appsByPID.values), bundleIDs: &appIDsByBundle)
-            let sorted = registeredApps.compactMap { app -> AudioApp? in
-                let streamingIDs = app.processObjectIDs.filter { streamingClientIDs.contains($0) }
-                guard !streamingIDs.isEmpty else { return nil }
-                return AudioApp(
-                    id: app.id,
-                    processObjectIDs: streamingIDs,
-                    name: app.name,
-                    icon: app.icon,
-                    bundleID: app.bundleID,
-                    isHelperBacked: app.isHelperBacked
-                )
-            }
+            let sorted = Self.groupRunningApps(Array(appsByPID.values), bundleIDs: &appIDsByBundle)
             let openBundleIDs = Set(topLevelAppsByURL.values.compactMap(\.bundleIdentifier))
-            idleApps = Self.retainIdleApps(idleApps + activeApps + registeredApps, streamingApps: sorted, openBundleIDs: openBundleIDs)
+            idleApps = Self.retainIdleApps(idleApps + activeApps, streamingApps: sorted, openBundleIDs: openBundleIDs)
 
             // Only fire callback if the app list actually changed (avoids churn from periodic refresh)
             let oldSet = Set(activeApps.map { AppFingerprint(pid: $0.id, objectIDs: $0.processObjectIDs) })

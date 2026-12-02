@@ -1,3 +1,5 @@
+> 这份文档介绍上游 FineTune。FineTune Local 的安装和版本信息请查看 [README](README.md)。
+
 <img src="assets/icon.png" width="170" height="170" alt="FineTune 应用图标" align="left"/>
 
 <h3>FineTune</h3>

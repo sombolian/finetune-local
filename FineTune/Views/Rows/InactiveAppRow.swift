@@ -4,7 +4,6 @@ import SwiftUI
 /// A row displaying a pinned but inactive app (not currently producing audio).
 /// Similar to AppRow but:
 /// - Uses PinnedAppInfo instead of AudioApp
-/// - VU meter always shows 0 (no audio level polling)
 /// - Slightly dimmed appearance to indicate inactive state
 /// - All settings (volume/mute/EQ/device) work normally and are persisted
 struct InactiveAppRow: View {
@@ -107,8 +106,7 @@ struct InactiveAppRow: View {
         ExpandableGlassRow(isExpanded: isEQExpanded, isFocused: isFocused) {
             // Header: Main row content (always visible)
             HStack(spacing: DesignTokens.Spacing.sm) {
-                // VU Meter (always 0 for inactive apps)
-                VUMeter(level: 0, isMuted: isMuted || volume == 0)
+                VUMeter()
 
                 // App icon (no activation for inactive apps)
                 Image(nsImage: icon)
@@ -140,7 +138,7 @@ struct InactiveAppRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Shared controls section (VU meter always 0 for inactive apps)
+                // Shared controls section
                 AppRowControls(
                     volume: volume,
                     isMuted: isMuted,

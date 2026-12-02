@@ -109,16 +109,6 @@ enum MockData {
         1005: 0.6    // Music at 60%
     ]
 
-    // MARK: - Sample Audio Levels (for VU meters)
-
-    static let sampleAudioLevels: [pid_t: Float] = [
-        1001: 0.65,  // Spotify playing loud
-        1002: 0.0,   // Chrome silent
-        1003: 0.35,  // Zoom moderate
-        1004: 0.45,  // Discord moderate
-        1005: 0.55   // Music moderate-loud
-    ]
-
     // MARK: - Helpers
 
     static func randomVolume() -> Float {

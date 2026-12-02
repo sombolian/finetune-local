@@ -46,7 +46,7 @@ final class RecordingProcessTapController: ProcessTapControlling {
         }
     }
 
-    let app: AudioApp
+    private(set) var app: AudioApp
     private(set) var events: [Event] = []
 
     // Mutable surface — recorded as plain property writes (not events).
@@ -54,7 +54,7 @@ final class RecordingProcessTapController: ProcessTapControlling {
     var isMuted: Bool = false
     var currentDeviceVolume: Float = 1.0
     var isDeviceMuted: Bool = false
-    var audioLevel: Float = 0.0
+    var audioLevel: Float { 0 }
     private(set) var currentDeviceUIDs: [String]
     var currentDeviceUID: String? { currentDeviceUIDs.first }
     var tapSourceDeviceUID: String? = nil
@@ -66,6 +66,10 @@ final class RecordingProcessTapController: ProcessTapControlling {
 
     func activate(initial: TapInitialState) throws {
         events.append(.activate(TapInitialStateSnapshot(initial)))
+    }
+
+    func updateApplication(_ app: AudioApp) throws {
+        self.app = app
     }
 
     func invalidate() {
@@ -124,6 +128,7 @@ private struct Fixture {
     let settings: SettingsManager
     let deviceMonitor: MockAudioDeviceMonitor
     let deviceVolume: MockDeviceVolumeProviding
+    let processMonitor: StubProcessMonitor
     let app: AudioApp
     let device: AudioDevice
     let lastTap: () -> RecordingProcessTapController?
@@ -192,6 +197,7 @@ private func makeFixture(
         settings: settings,
         deviceMonitor: deviceMonitor,
         deviceVolume: mockVolume,
+        processMonitor: processMonitor,
         app: app,
         device: device,
         lastTap: { box.last }
@@ -208,6 +214,48 @@ private final class TapBox {
 @Suite("AudioEngine.tapInitialState — first-sound fix (PR-1)")
 @MainActor
 struct AudioEngineTapInitialStateTests {
+
+    @Test("Muting an active app retries a missing tap and preserves its volume")
+    func muteRetriesMissingTap() throws {
+        let fix = makeFixture()
+        fix.deviceVolume.defaultDeviceUID = fix.device.uid
+        fix.engine.setVolume(for: fix.app, to: 0.37)
+
+        fix.engine.setMute(for: fix.app, to: true)
+
+        let tap = try #require(fix.lastTap())
+        #expect(tap.isMuted)
+        #expect(tap.volume == 0.37)
+
+        fix.engine.setMute(for: fix.app, to: false)
+        #expect(fix.lastTap() === tap)
+        #expect(!tap.isMuted)
+        #expect(tap.volume == 0.37)
+    }
+
+    @Test("An already-muted application picks up newly started audio clients")
+    func tracksNewClientsWhileMuted() throws {
+        let fix = makeFixture()
+        fix.deviceVolume.defaultDeviceUID = fix.device.uid
+        fix.engine.setVolume(for: fix.app, to: 0.37)
+        fix.engine.setMute(for: fix.app, to: true)
+        let tap = try #require(fix.lastTap())
+        let updated = AudioApp(
+            id: fix.app.id,
+            processObjectIDs: [101, 102],
+            name: fix.app.name,
+            icon: fix.app.icon,
+            bundleID: fix.app.bundleID
+        )
+
+        fix.processMonitor.activeApps = [updated]
+        fix.processMonitor.onAppsChanged?([updated])
+
+        #expect(fix.lastTap() === tap)
+        #expect(tap.app.processObjectIDs == [101, 102])
+        #expect(tap.isMuted)
+        #expect(tap.volume == 0.37)
+    }
 
     // MARK: Single-knob derivation
 
@@ -481,7 +529,6 @@ struct RecordingProcessTapControllerContractTests {
         #expect(tap.isMuted == false)
         #expect(tap.currentDeviceVolume == 1.0)
         #expect(tap.isDeviceMuted == false)
-        #expect(tap.audioLevel == 0.0)
         #expect(tap.tapSourceDeviceUID == nil)
         #expect(tap.currentDeviceUID == "uid")
     }

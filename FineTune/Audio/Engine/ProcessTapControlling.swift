@@ -17,6 +17,7 @@ protocol ProcessTapControlling: AnyObject, Sendable {
     var currentDeviceUIDs: [String] { get }
 
     func activate(initial: TapInitialState) throws
+    func updateApplication(_ app: AudioApp) throws
     func invalidate()
     func invalidateAsync() async
     func updateEQSettings(_ settings: EQSettings)

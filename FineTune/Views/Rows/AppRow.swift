@@ -1,12 +1,13 @@
 // FineTune/Views/Rows/AppRow.swift
 import SwiftUI
 
-/// A row displaying an app with volume controls and VU meter
+/// A row displaying an app with volume controls
 /// Used in the Apps section
 struct AppRow: View {
     let app: AudioApp
     let volume: Float  // Linear gain 0-1 (boost applied separately)
-    let audioLevel: Float
+    let audioLevel: () -> Float
+    let isMeterActive: Bool
     let devices: [AudioDevice]
     let deviceIconOverrides: [String: String]
     let selectedDeviceUID: String  // For single mode
@@ -41,7 +42,8 @@ struct AppRow: View {
     init(
         app: AudioApp,
         volume: Float,
-        audioLevel: Float = 0,
+        audioLevel: @escaping () -> Float = { 0 },
+        isMeterActive: Bool = false,
         devices: [AudioDevice],
         deviceIconOverrides: [String: String] = [:],
         selectedDeviceUID: String,
@@ -73,6 +75,7 @@ struct AppRow: View {
         self.app = app
         self.volume = volume
         self.audioLevel = audioLevel
+        self.isMeterActive = isMeterActive
         self.devices = devices
         self.deviceIconOverrides = deviceIconOverrides
         self.selectedDeviceUID = selectedDeviceUID
@@ -108,8 +111,7 @@ struct AppRow: View {
         ExpandableGlassRow(isExpanded: isEQExpanded, isFocused: isFocused) {
             // Header: Main row content (always visible)
             HStack(spacing: DesignTokens.Spacing.sm) {
-                // VU Meter
-                VUMeter(level: audioLevel, isMuted: isMutedExternal || volume == 0)
+                VUMeter(level: audioLevel, isActive: isMeterActive)
 
                 // App icon - clickable to activate app
                 Button(action: onAppActivate) {
@@ -217,7 +219,6 @@ struct AppRow: View {
             AppRow(
                 app: MockData.sampleApps[0],
                 volume: 1.0,
-                audioLevel: 0.65,
                 devices: MockData.sampleDevices,
                 selectedDeviceUID: MockData.sampleDevices[0].uid,
                 onVolumeChange: { _ in },
@@ -228,7 +229,6 @@ struct AppRow: View {
             AppRow(
                 app: MockData.sampleApps[1],
                 volume: 0.5,
-                audioLevel: 0.25,
                 devices: MockData.sampleDevices,
                 selectedDeviceUID: MockData.sampleDevices[1].uid,
                 onVolumeChange: { _ in },
@@ -239,7 +239,6 @@ struct AppRow: View {
             AppRow(
                 app: MockData.sampleApps[2],
                 volume: 1.5,
-                audioLevel: 0.85,
                 devices: MockData.sampleDevices,
                 selectedDeviceUID: MockData.sampleDevices[2].uid,
                 onVolumeChange: { _ in },
@@ -257,7 +256,6 @@ struct AppRow: View {
                 AppRow(
                     app: app,
                     volume: Float.random(in: 0.5...1.5),
-                    audioLevel: Float.random(in: 0...0.8),
                     devices: MockData.sampleDevices,
                     selectedDeviceUID: MockData.sampleDevices.randomElement()!.uid,
                     onVolumeChange: { _ in },

@@ -22,6 +22,7 @@ final class AudioEngine {
     #endif
 
     private var taps: [pid_t: any ProcessTapControlling] = [:]
+    private var rebuildingTapPIDs: Set<pid_t> = []
 
     /// Factory for creating tap controllers. Overridable for testing.
     private let tapFactory: @MainActor (AudioApp, [String], String?) throws -> any ProcessTapControlling
@@ -350,6 +351,7 @@ final class AudioEngine {
         }
 
         processMonitor.onAppsChanged = { [weak self] apps in
+            self?.updateTapApplications(apps)
             self?.applyPersistedSettings()
             self?.scheduleStaleCleanup()
         }
@@ -549,19 +551,8 @@ final class AudioEngine {
         appListCoordinator.setSelectedDeviceUIDsForInactive(identifier: identifier, to: uids)
     }
 
-    /// Audio levels for all active apps (for VU meter visualization)
-    /// Returns a dictionary mapping PID to peak audio level (0-1)
-    var audioLevels: [pid_t: Float] {
-        var levels: [pid_t: Float] = [:]
-        for (pid, tap) in taps {
-            levels[pid] = tap.audioLevel
-        }
-        return levels
-    }
-
-    /// Get audio level for a specific app
     func getAudioLevel(for app: AudioApp) -> Float {
-        taps[app.id]?.audioLevel ?? 0.0
+        taps[app.id]?.audioLevel ?? 0
     }
 
     func start() {
@@ -591,6 +582,7 @@ final class AudioEngine {
             tap.invalidate()
         }
         taps.removeAll()
+        rebuildingTapPIDs.removeAll()
         logger.info("AudioEngine stopped")
     }
 
@@ -737,7 +729,13 @@ final class AudioEngine {
 
     func setMute(for app: AudioApp, to muted: Bool) {
         volumeState.setMute(for: app.id, to: muted, identifier: app.persistenceIdentifier)
-        taps[app.id]?.isMuted = muted
+        if let tap = taps[app.id] {
+            tap.isMuted = muted
+        } else if let runningApp = apps.first(where: { $0.id == app.id && $0.persistenceIdentifier == app.persistenceIdentifier }) {
+            // Retry only the chosen app if its audio client was listed before its tap was ready.
+            appliedPIDs.remove(app.id)
+            applyPersistedSettings(for: runningApp)
+        }
     }
 
     func getMute(for app: AudioApp) -> Bool {
@@ -1051,7 +1049,7 @@ final class AudioEngine {
     /// Creates a tap with the specified device UIDs
     private func ensureTapWithDevices(for app: AudioApp, deviceUIDs: [String]) {
         guard !deviceUIDs.isEmpty else { return }
-        guard taps[app.id] == nil else { return }
+        guard taps[app.id] == nil, !rebuildingTapPIDs.contains(app.id) else { return }
         guard permission.status == .authorized else { return }
 
         let preferredTapSourceUID = preferredTapSourceDeviceUID(forOutputUIDs: deviceUIDs, isFollowsDefault: followsDefault.contains(app.id))
@@ -1098,121 +1096,126 @@ final class AudioEngine {
         }
 
         for app in apps {
-            guard !appliedPIDs.contains(app.id) else { continue }
-            guard !settingsManager.isIgnored(app.persistenceIdentifier) else { continue }
+            applyPersistedSettings(for: app)
+        }
+    }
 
-            // Load saved device selection mode (single vs multi)
-            let savedMode = volumeState.loadSavedDeviceSelectionMode(for: app.id, identifier: app.persistenceIdentifier)
-            let mode = savedMode ?? .single
+    private func applyPersistedSettings(for app: AudioApp) {
+        guard permission.status == .authorized, !rebuildingTapPIDs.contains(app.id) else { return }
+        guard !appliedPIDs.contains(app.id) else { return }
+        guard !settingsManager.isIgnored(app.persistenceIdentifier) else { return }
 
-            // Load saved volume, mute, and boost state
-            let savedVolume = volumeState.loadSavedVolume(for: app.id, identifier: app.persistenceIdentifier)
-            let savedMute = volumeState.loadSavedMute(for: app.id, identifier: app.persistenceIdentifier)
-            _ = volumeState.loadSavedBoost(for: app.id, identifier: app.persistenceIdentifier)
+        // Load saved device selection mode (single vs multi)
+        let savedMode = volumeState.loadSavedDeviceSelectionMode(for: app.id, identifier: app.persistenceIdentifier)
+        let mode = savedMode ?? .single
 
-            // Handle multi-device mode
-            if mode == .multi {
-                if let savedUIDs = volumeState.loadSavedSelectedDeviceUIDs(for: app.id, identifier: app.persistenceIdentifier),
-                   !savedUIDs.isEmpty {
-                    // Filter to currently available devices, maintaining deterministic order
-                    let availableUIDs = savedUIDs.filter { deviceMonitor.device(for: $0) != nil }
-                        .sorted()  // Deterministic ordering
-                    if !availableUIDs.isEmpty {
-                        logger.debug("Restoring multi-device mode for \(app.name) with \(availableUIDs.count) device(s)")
-                        ensureTapWithDevices(for: app, deviceUIDs: availableUIDs)
+        // Load saved volume, mute, and boost state
+        let savedVolume = volumeState.loadSavedVolume(for: app.id, identifier: app.persistenceIdentifier)
+        let savedMute = volumeState.loadSavedMute(for: app.id, identifier: app.persistenceIdentifier)
+        _ = volumeState.loadSavedBoost(for: app.id, identifier: app.persistenceIdentifier)
 
-                        // Mark as applied if tap created successfully
-                        guard taps[app.id] != nil else { continue }
-                        // Set primary device routing so the UI row renders
-                        appDeviceRouting[app.id] = availableUIDs[0]
-                        appliedPIDs.insert(app.id)
+        // Handle multi-device mode
+        if mode == .multi {
+            if let savedUIDs = volumeState.loadSavedSelectedDeviceUIDs(for: app.id, identifier: app.persistenceIdentifier),
+               !savedUIDs.isEmpty {
+                // Filter to currently available devices, maintaining deterministic order
+                let availableUIDs = savedUIDs.filter { deviceMonitor.device(for: $0) != nil }
+                    .sorted()  // Deterministic ordering
+                if !availableUIDs.isEmpty {
+                    logger.debug("Restoring multi-device mode for \(app.name) with \(availableUIDs.count) device(s)")
+                    ensureTapWithDevices(for: app, deviceUIDs: availableUIDs)
 
-                        // Apply volume (with boost) and mute
-                        if savedVolume != nil {
-                            if let tap = taps[app.id] {
-                                applyTapOutputState(to: tap, for: app.id, deviceUIDs: availableUIDs)
-                            }
+                    // Mark as applied if tap created successfully
+                    guard taps[app.id] != nil else { return }
+                    // Set primary device routing so the UI row renders
+                    appDeviceRouting[app.id] = availableUIDs[0]
+                    appliedPIDs.insert(app.id)
+
+                    // Apply volume (with boost) and mute
+                    if savedVolume != nil {
+                        if let tap = taps[app.id] {
+                            applyTapOutputState(to: tap, for: app.id, deviceUIDs: availableUIDs)
                         }
-                        if let muted = savedMute, muted {
-                            taps[app.id]?.isMuted = true
-                        }
-                        continue  // Skip single-device path
                     }
-                    // All saved devices unavailable - fall through to single-device mode
-                    logger.debug("All multi-mode devices unavailable for \(app.name), falling back to single mode")
-                }
-            }
-
-            // Single-device mode (or multi-mode fallback)
-            let deviceUID: String
-            if settingsManager.isFollowingDefault(for: app.persistenceIdentifier) {
-                // App follows system default (new app or explicitly set to follow)
-                followsDefault.insert(app.id)
-                guard let defaultUID = deviceVolumeMonitor.defaultDeviceUID else {
-                    logger.warning("No default device available for \(app.name), deferring setup")
-                    continue
-                }
-                deviceUID = defaultUID
-                logger.debug("App \(app.name) follows system default: \(deviceUID)")
-            } else if let savedDeviceUID = settingsManager.getDeviceRouting(for: app.persistenceIdentifier),
-                      deviceMonitor.device(for: savedDeviceUID) != nil {
-                // Explicit device routing exists and device is available
-                deviceUID = savedDeviceUID
-                logger.debug("Applying saved device routing to \(app.name): \(deviceUID)")
-            } else {
-                // Saved device temporarily unavailable: fall back to system default for now
-                // Don't persist - keep original device preference for when it reconnects
-                followsDefault.insert(app.id)
-                guard let defaultUID = deviceVolumeMonitor.defaultDeviceUID else {
-                    logger.warning("No default device for \(app.name), deferring setup")
-                    continue
-                }
-                deviceUID = defaultUID
-                logger.debug("App \(app.name) device temporarily unavailable, using default: \(deviceUID)")
-            }
-            appDeviceRouting[app.id] = deviceUID
-
-            // If a tap already exists but is on the wrong device (e.g., app reappeared
-            // after the default changed while it was absent), switch it.
-            if let existingTap = taps[app.id], existingTap.currentDeviceUIDs != [deviceUID] {
-                let preferredSource = preferredTapSourceDeviceUID(forOutputUIDs: [deviceUID], isFollowsDefault: followsDefault.contains(app.id))
-                Task {
-                    do {
-                        try await existingTap.switchDevice(to: deviceUID, preferredTapSourceDeviceUID: preferredSource)
-                        self.applyTapOutputState(to: existingTap, for: app.id, deviceUIDs: [deviceUID])
-                        self.applyAutoEQToTap(existingTap)
-                    } catch {
-                        self.logger.error("Failed to re-route \(app.name) to \(deviceUID): \(error.localizedDescription)")
+                    if let muted = savedMute, muted {
+                        taps[app.id]?.isMuted = true
                     }
+                    return
                 }
-                appliedPIDs.insert(app.id)
-                continue
+                // All saved devices unavailable - fall through to single-device mode
+                logger.debug("All multi-mode devices unavailable for \(app.name), falling back to single mode")
             }
+        }
 
-            // Always create tap for audio apps (always-on strategy)
-            ensureTapExists(for: app, deviceUID: deviceUID)
+        // Single-device mode (or multi-mode fallback)
+        let deviceUID: String
+        if settingsManager.isFollowingDefault(for: app.persistenceIdentifier) {
+            // App follows system default (new app or explicitly set to follow)
+            followsDefault.insert(app.id)
+            guard let defaultUID = deviceVolumeMonitor.defaultDeviceUID else {
+                logger.warning("No default device available for \(app.name), deferring setup")
+                return
+            }
+            deviceUID = defaultUID
+            logger.debug("App \(app.name) follows system default: \(deviceUID)")
+        } else if let savedDeviceUID = settingsManager.getDeviceRouting(for: app.persistenceIdentifier),
+                  deviceMonitor.device(for: savedDeviceUID) != nil {
+            // Explicit device routing exists and device is available
+            deviceUID = savedDeviceUID
+            logger.debug("Applying saved device routing to \(app.name): \(deviceUID)")
+        } else {
+            // Saved device temporarily unavailable: fall back to system default for now
+            // Don't persist - keep original device preference for when it reconnects
+            followsDefault.insert(app.id)
+            guard let defaultUID = deviceVolumeMonitor.defaultDeviceUID else {
+                logger.warning("No default device for \(app.name), deferring setup")
+                return
+            }
+            deviceUID = defaultUID
+            logger.debug("App \(app.name) device temporarily unavailable, using default: \(deviceUID)")
+        }
+        appDeviceRouting[app.id] = deviceUID
 
-            // Only mark as applied if tap was successfully created
-            // This allows retry on next applyPersistedSettings() call if tap failed
-            guard taps[app.id] != nil else { continue }
+        // If a tap already exists but is on the wrong device (e.g., app reappeared
+        // after the default changed while it was absent), switch it.
+        if let existingTap = taps[app.id], existingTap.currentDeviceUIDs != [deviceUID] {
+            let preferredSource = preferredTapSourceDeviceUID(forOutputUIDs: [deviceUID], isFollowsDefault: followsDefault.contains(app.id))
+            Task {
+                do {
+                    try await existingTap.switchDevice(to: deviceUID, preferredTapSourceDeviceUID: preferredSource)
+                    self.applyTapOutputState(to: existingTap, for: app.id, deviceUIDs: [deviceUID])
+                    self.applyAutoEQToTap(existingTap)
+                } catch {
+                    self.logger.error("Failed to re-route \(app.name) to \(deviceUID): \(error.localizedDescription)")
+                }
+            }
             appliedPIDs.insert(app.id)
+            return
+        }
 
-            if savedVolume != nil {
-                let effective = effectiveVolume(for: app.id, deviceUIDs: [deviceUID])
-                let displayPercent = Int(effective * 100)
-                logger.debug("Applying saved volume \(displayPercent)% (with boost) to \(app.name)")
-                taps[app.id]?.volume = effective
-            }
+        // Always create tap for audio apps (always-on strategy)
+        ensureTapExists(for: app, deviceUID: deviceUID)
 
-            if let muted = savedMute, muted {
-                logger.debug("Applying saved mute state to \(app.name)")
-                taps[app.id]?.isMuted = true
-            }
+        // Only mark as applied if tap was successfully created
+        // This allows retry on next applyPersistedSettings() call if tap failed
+        guard taps[app.id] != nil else { return }
+        appliedPIDs.insert(app.id)
+
+        if savedVolume != nil {
+            let effective = effectiveVolume(for: app.id, deviceUIDs: [deviceUID])
+            let displayPercent = Int(effective * 100)
+            logger.debug("Applying saved volume \(displayPercent)% (with boost) to \(app.name)")
+            taps[app.id]?.volume = effective
+        }
+
+        if let muted = savedMute, muted {
+            logger.debug("Applying saved mute state to \(app.name)")
+            taps[app.id]?.isMuted = true
         }
     }
 
     private func ensureTapExists(for app: AudioApp, deviceUID: String) {
-        guard taps[app.id] == nil else { return }
+        guard taps[app.id] == nil, !rebuildingTapPIDs.contains(app.id) else { return }
         guard permission.status == .authorized else { return }
 
         let preferredTapSourceUID = preferredTapSourceDeviceUID(forOutputUIDs: [deviceUID], isFollowsDefault: followsDefault.contains(app.id))
@@ -1801,6 +1804,23 @@ final class AudioEngine {
         return outputUIDs.contains(defaultUID) ? defaultUID : nil
     }
 
+    private func updateTapApplications(_ apps: [AudioApp]) {
+        for app in apps {
+            guard let tap = taps[app.id],
+                  tap.app.persistenceIdentifier == app.persistenceIdentifier,
+                  tap.app.processObjectIDs != app.processObjectIDs else { continue }
+            do {
+                try tap.updateApplication(app)
+            } catch {
+                logger.warning("Could not update audio clients for \(app.name); rebuilding the tap")
+                Task { @MainActor [weak self, weak tap] in
+                    guard let self, let tap, self.taps[app.id] === tap else { return }
+                    await self.recreateTap(for: app.id)
+                }
+            }
+        }
+    }
+
     private func cleanupStaleTaps() {
         let activePIDs = Set(apps.map { $0.id })
         let stalePIDs = Set(taps.keys).subtracting(activePIDs)
@@ -1942,9 +1962,11 @@ final class AudioEngine {
     /// Async: awaits full CoreAudio resource teardown before creating the replacement tap
     /// to prevent orphaned IO procs from accumulating (issue #176).
     private func recreateTap(for pid: pid_t) async {
-        guard let oldTap = taps.removeValue(forKey: pid) else { return }
+        guard !rebuildingTapPIDs.contains(pid), let oldTap = taps.removeValue(forKey: pid) else { return }
+        rebuildingTapPIDs.insert(pid)
         let deviceUIDs = oldTap.currentDeviceUIDs
         await oldTap.invalidateAsync()
+        guard rebuildingTapPIDs.remove(pid) != nil else { return }
 
         // Set cooldown to prevent thrashing
         tapRecoveryCooldownUntil[pid] = Date().addingTimeInterval(20)

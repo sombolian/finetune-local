@@ -116,7 +116,7 @@ nonisolated struct CrossfadeState: @unchecked Sendable {
     var primaryMultiplier: Float {
         switch phase {
         case .idle:
-            return progress >= 1.0 ? 0.0 : 1.0
+            return 1.0
         case .warmingUp:
             return 1.0
         case .crossfading:

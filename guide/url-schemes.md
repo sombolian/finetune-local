@@ -6,33 +6,33 @@ Control FineTune from Terminal, shell scripts, [Shortcuts](https://support.apple
 
 | Action | Format | Description |
 |--------|--------|-------------|
-| Set volume | `finetune://set-volumes?app=BUNDLE_ID&volume=PERCENT` | Set volume (0–100, or up to 400 with boost) |
-| Step volume | `finetune://step-volume?app=BUNDLE_ID&direction=up` | Nudge volume up or down by ~5% |
-| Set mute | `finetune://set-mute?app=BUNDLE_ID&muted=true` | Mute or unmute an app |
-| Toggle mute | `finetune://toggle-mute?app=BUNDLE_ID` | Toggle mute state |
-| Set device | `finetune://set-device?app=BUNDLE_ID&device=DEVICE_UID` | Route an app to a specific output |
-| Reset | `finetune://reset` | Reset all apps to 100% and unmuted |
+| Set volume | `finetune-local://set-volumes?app=BUNDLE_ID&volume=PERCENT` | Set volume (0–100, or up to 400 with boost) |
+| Step volume | `finetune-local://step-volume?app=BUNDLE_ID&direction=up` | Nudge volume up or down by ~5% |
+| Set mute | `finetune-local://set-mute?app=BUNDLE_ID&muted=true` | Mute or unmute an app |
+| Toggle mute | `finetune-local://toggle-mute?app=BUNDLE_ID` | Toggle mute state |
+| Set device | `finetune-local://set-device?app=BUNDLE_ID&device=DEVICE_UID` | Route an app to a specific output |
+| Reset | `finetune-local://reset` | Reset all apps to 100% and unmuted |
 
 ## Examples
 
 ```bash
 # Set Spotify to 50% volume
-open "finetune://set-volumes?app=com.spotify.client&volume=50"
+open "finetune-local://set-volumes?app=com.spotify.client&volume=50"
 
 # Set different volumes for different apps at once
-open "finetune://set-volumes?app=com.spotify.client&volume=80&app=com.hnc.Discord&volume=40"
+open "finetune-local://set-volumes?app=com.spotify.client&volume=80&app=com.hnc.Discord&volume=40"
 
 # Mute multiple apps at once
-open "finetune://set-mute?app=com.spotify.client&muted=true&app=com.apple.Music&muted=true"
+open "finetune-local://set-mute?app=com.spotify.client&muted=true&app=com.apple.Music&muted=true"
 
 # Step Discord volume down
-open "finetune://step-volume?app=com.hnc.Discord&direction=down"
+open "finetune-local://step-volume?app=com.hnc.Discord&direction=down"
 
 # Route an app to a specific device
-open "finetune://set-device?app=com.spotify.client&device=YOUR_DEVICE_UID"
+open "finetune-local://set-device?app=com.spotify.client&device=YOUR_DEVICE_UID"
 
 # Reset everything
-open "finetune://reset"
+open "finetune-local://reset"
 ```
 
 ## Use Cases
@@ -40,19 +40,19 @@ open "finetune://reset"
 **Meeting mode** — Mute everything except your video call app:
 
 ```bash
-open "finetune://set-mute?app=com.spotify.client&muted=true&app=com.apple.Music&muted=true"
+open "finetune-local://set-mute?app=com.spotify.client&muted=true&app=com.apple.Music&muted=true"
 ```
 
 **Focus playlist** — Set music to a low background level and silence notifications:
 
 ```bash
-open "finetune://set-volumes?app=com.spotify.client&volume=30&app=com.apple.systemuiserver&volume=0"
+open "finetune-local://set-volumes?app=com.spotify.client&volume=30&app=com.apple.systemuiserver&volume=0"
 ```
 
 **Gaming setup** — Boost a game and lower Discord:
 
 ```bash
-open "finetune://set-volumes?app=com.game.example&volume=400&app=com.hnc.Discord&volume=40"
+open "finetune-local://set-volumes?app=com.game.example&volume=400&app=com.hnc.Discord&volume=40"
 ```
 
 These commands work in Terminal, shell scripts, Automator, Raycast script commands, macOS Shortcuts (using "Open URL"), and any other tool that can open URLs.

@@ -7,6 +7,7 @@ struct UpdatesTab: View {
 
     private var lastCheckDescription: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        guard updateManager.hasUpdateFeed else { return "Version \(version) · Local build" }
         if let date = updateManager.lastUpdateCheckDate {
             let formatter = RelativeDateTimeFormatter()
             formatter.unitsStyle = .abbreviated
@@ -34,6 +35,7 @@ struct UpdatesTab: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .labelsHidden()
+                            .disabled(!updateManager.hasUpdateFeed)
                     }
                     SettingsRowDivider()
                     SettingsRow(
@@ -44,6 +46,7 @@ struct UpdatesTab: View {
                             updateManager.checkForUpdates()
                         }
                         .buttonStyle(.bordered)
+                        .disabled(!updateManager.canCheckForUpdates)
                         .controlSize(.small)
                     }
                 }

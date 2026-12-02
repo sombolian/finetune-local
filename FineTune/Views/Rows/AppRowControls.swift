@@ -1,7 +1,7 @@
 // FineTune/Views/Rows/AppRowControls.swift
 import SwiftUI
 
-/// Shared controls for app rows: mute button, volume slider, percentage, VU meter, device picker, EQ button.
+/// Shared controls for app rows: mute button, volume slider, percentage, device picker, EQ button.
 /// Used by both AppRow (active apps) and InactiveAppRow (pinned inactive apps).
 struct AppRowControls: View {
     let volume: Float

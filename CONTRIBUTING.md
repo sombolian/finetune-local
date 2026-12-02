@@ -1,26 +1,15 @@
-# Contributing to FineTune
+# Contributing to FineTune Local
 
-Thank you for your interest in contributing to FineTune!
+## Build from source
 
-## Building from Source
+Clone this repository to work on FineTune Local.
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/ronitsingh10/FineTune.git
-   cd FineTune
-   ```
+```sh
+git clone https://github.com/sombolian/finetune-local.git
+cd finetune-local
+```
 
-2. Open in Xcode:
-   ```bash
-   open FineTune.xcodeproj
-   ```
-
-3. Set your development team in Xcode:
-   - Select the FineTune target
-   - Go to Signing & Capabilities
-   - Select your team from the dropdown
-
-4. Build and run (Cmd+R)
+See the [build guide](LOCAL-BUILD.md) for the Xcode command and local signing.
 
 ## Submitting Issues
 

@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -23,24 +26,16 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Build
-        run: |
-          xcodebuild build \
-            -project FineTune.xcodeproj \
-            -scheme FineTune \
-            -configuration Debug \
-            CODE_SIGN_IDENTITY=- \
-            CODE_SIGNING_REQUIRED=NO
-
       - name: Test
         run: |
           xcodebuild test \
             -project FineTune.xcodeproj \
             -scheme FineTune \
             -configuration Debug \
-            -skip-testing:FineTuneUITests \
-            CODE_SIGN_IDENTITY=- \
-            CODE_SIGNING_REQUIRED=NO \
+            -destination 'platform=macOS' \
+            -parallel-testing-enabled NO \
+            -only-testing:FineTuneTests \
+            CODE_SIGNING_ALLOWED=NO \
             -resultBundlePath build/TestResults.xcresult
 
       - name: Upload test results

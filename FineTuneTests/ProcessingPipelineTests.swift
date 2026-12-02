@@ -11,6 +11,7 @@
 // 3. Processing chain: EQ->limiter ordering, passthrough, zero-volume silence
 // 4. BiquadProcessor: NaN safety, nil setup passthrough, setup swap
 
+import AppKit
 import AudioToolbox
 import Accelerate
 import Testing
@@ -132,6 +133,84 @@ private func repositoryRootURL() -> URL {
 private func loadRepositorySource(_ relativePath: String) throws -> String {
     let url = repositoryRootURL().appendingPathComponent(relativePath)
     return try String(contentsOf: url, encoding: .utf8)
+}
+
+// MARK: - Input Peak Tests
+
+@Suite("ProcessTapController — Input Peak")
+struct InputPeakTests {
+
+    @Test("Right-only stereo input is not read as silence (Discord regression)")
+    func rightOnlyStereo() {
+        let input = TestABL(buffers: [(channels: 2, frames: 256)])
+        let data = input.data(at: 0)
+        for f in 0..<256 { data[f * 2 + 1] = 0.5 }
+
+        let (peak, frames) = ProcessTapController.inputPeak(input.bufferList)
+        #expect(peak == 0.5)
+        #expect(frames == 256)
+    }
+
+    @Test("Peak is clamped to 1.0")
+    func clamped() {
+        let input = TestABL(buffers: [(channels: 2, frames: 4)])
+        fill(input, bufferIndex: 0, value: -3.0)
+        #expect(ProcessTapController.inputPeak(input.bufferList).peak == 1.0)
+    }
+}
+
+@Suite("ProcessTapController — live mute")
+@MainActor
+struct LiveMuteTests {
+    @Test("Right-only playback reaches the stereo output after the gate opens")
+    func rightOnlyPlayback() {
+        let app = AudioApp(id: 1, processObjectIDs: [], name: "Test", icon: .init(size: .zero), bundleID: "test.right")
+        let controller = ProcessTapController(app: app, targetDeviceUID: "test")
+        let input = TestABL(buffers: [(channels: 2, frames: 512)])
+        let output = TestABL(buffers: [(channels: 2, frames: 512)])
+        for frame in 0..<512 {
+            input.data(at: 0)[frame * 2 + 1] = 0.4
+        }
+
+        for _ in 0..<8 {
+            controller.processAudioCallback(input.pointer, to: output.pointer, callbackID: 0)
+        }
+
+        #expect(output.data(at: 0)[0] == 0)
+        #expect(output.data(at: 0)[1] == 0.4)
+    }
+
+    @Test("Mute zeros the next buffer and unmute restores the previous gain immediately")
+    func repeatedMuteAndUnmutePreservesGain() {
+        let app = AudioApp(id: 1, processObjectIDs: [], name: "Test", icon: .init(size: .zero), bundleID: "test.mute")
+        let controller = ProcessTapController(app: app, targetDeviceUID: "test")
+        let input = TestABL(buffers: [(channels: 2, frames: 512)])
+        let output = TestABL(buffers: [(channels: 2, frames: 512)])
+
+        func render() {
+            controller.processAudioCallback(input.pointer, to: output.pointer, callbackID: 0)
+        }
+
+        fill(input, bufferIndex: 0, value: 0.4)
+        controller.volume = 0.5
+        for _ in 0..<64 { render() }
+        let beforeMute = output.data(at: 0)[0]
+        #expect(abs(beforeMute - 0.2) < 0.001)
+        #expect(abs(controller.audioLevel - beforeMute) < 0.001)
+
+        for _ in 0..<3 {
+            controller.isMuted = true
+            for _ in 0..<24 {
+                render()
+                #expect(output.data(at: 0)[0] == 0)
+                #expect(controller.audioLevel == 0)
+            }
+            controller.isMuted = false
+            render()
+            #expect(abs(output.data(at: 0)[0] - beforeMute) < 0.001)
+            #expect(abs(controller.audioLevel - beforeMute) < 0.001)
+        }
+    }
 }
 
 // MARK: - Buffer Mapping Tests
@@ -291,6 +370,21 @@ struct BufferMappingTests {
             #expect(outData1[i] == 0.0,
                     "Out-of-bounds output buffer should be zeroed at sample \(i)")
         }
+    }
+
+    @Test("A mono output receives audio from either stereo input channel", arguments: [0, 1])
+    func stereoToMonoPreservesEitherChannel(channel: Int) {
+        let input = TestABL(buffers: [(channels: 2, frames: 128)])
+        let output = TestABL(buffers: [(channels: 1, frames: 128)])
+        for frame in 0..<128 {
+            input.data(at: 0)[frame * 2 + channel] = 0.5
+        }
+
+        var volume: Float = 1
+        processWithDefaults(input: input, output: output, currentVol: &volume)
+
+        #expect(output.data(at: 0)[0] == 0.25)
+        #expect(output.data(at: 0)[127] == 0.25)
     }
 
     @Test("Mono input to stereo output: signal placed on preferred stereo channels")

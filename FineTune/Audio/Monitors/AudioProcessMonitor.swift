@@ -1,6 +1,7 @@
 // FineTune/Audio/Monitors/AudioProcessMonitor.swift
 import AppKit
 import AudioToolbox
+import Darwin
 import os
 
 /// Lightweight value for detecting process list changes without comparing icons/names.
@@ -79,6 +80,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
     private var processListListenerBlock: AudioObjectPropertyListenerBlock?
     private var processListenerBlocks: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
     private var monitoredProcesses: Set<AudioObjectID> = []
+    private var appIDsByBundle: [String: pid_t] = [:]
     private var periodicRefreshTask: Task<Void, Never>?
 
     private var processListAddress = AudioObjectPropertyAddress(
@@ -86,6 +88,61 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain
     )
+
+    /// Chromium and Electron helpers have their own app bundles inside the parent app.
+    nonisolated static func isTopLevelAppBundle(_ url: URL?) -> Bool {
+        guard let url, url.pathExtension.lowercased() == "app" else { return false }
+        return !url.deletingLastPathComponent().pathComponents.contains { $0.lowercased().hasSuffix(".app") }
+    }
+
+    nonisolated static func topLevelAppBundleURL(_ url: URL?) -> URL? {
+        guard let components = url?.standardizedFileURL.pathComponents,
+              let index = components.firstIndex(where: { $0.lowercased().hasSuffix(".app") }) else { return nil }
+        let path = NSString.path(withComponents: Array(components[...index]))
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    private nonisolated static func executableURL(for pid: pid_t) -> URL? {
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &path, UInt32(path.count))
+        guard length > 0 else { return nil }
+        return URL(fileURLWithFileSystemRepresentation: path, isDirectory: false, relativeTo: nil)
+    }
+
+    private enum AppGroupKey: Hashable {
+        case bundle(String)
+        case process(pid_t)
+
+        init(_ app: AudioApp) {
+            self = app.bundleID.map(Self.bundle) ?? .process(app.id)
+        }
+    }
+
+    static func groupRunningApps(_ apps: [AudioApp], bundleIDs: inout [String: pid_t]) -> [AudioApp] {
+        Dictionary(grouping: apps, by: AppGroupKey.init).compactMap { key, members in
+            guard let first = members.min(by: { $0.id < $1.id }) else { return nil }
+            let id: pid_t
+            switch key {
+            case .bundle(let bundle):
+                // A bundle keeps its row between windows, pauses, and process ID reuse.
+                id = bundleIDs[bundle] ?? (-pid_t(bundleIDs.count) - 1)
+                bundleIDs[bundle] = id
+            case .process(let pid):
+                id = pid
+            }
+            return AudioApp(
+                id: id,
+                processObjectIDs: Set(members.flatMap(\.processObjectIDs)).sorted(),
+                name: first.name,
+                icon: first.icon,
+                bundleID: first.bundleID,
+                isHelperBacked: members.contains(where: \.isHelperBacked)
+            )
+        }.sorted {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
 
     /// Function type for the private responsibility API
     private typealias ResponsibilityFunc = @convention(c) (pid_t) -> pid_t
@@ -109,7 +166,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
         // First try Apple's responsibility API (works for XPC services like Safari's WebKit processes)
         if let responsiblePID = getResponsiblePID(for: pid),
            let app = runningAppsByPID[responsiblePID],
-           app.bundleURL?.pathExtension == "app" {
+           Self.isTopLevelAppBundle(app.bundleURL) {
             return app
         }
 
@@ -122,7 +179,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
             // Check if this PID is a proper app bundle (.app, not .xpc service)
             if let app = runningAppsByPID[currentPID],
-               app.bundleURL?.pathExtension == "app" {
+               Self.isTopLevelAppBundle(app.bundleURL) {
                 return app
             }
 
@@ -209,6 +266,13 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
                 runningApps.map { ($0.processIdentifier, $0) },
                 uniquingKeysWith: { _, latest in latest }
             )
+            let topLevelAppsByURL = Dictionary(
+                runningApps.compactMap { app -> (String, NSRunningApplication)? in
+                    guard let url = app.bundleURL, Self.isTopLevelAppBundle(url) else { return nil }
+                    return (url.standardizedFileURL.path, app)
+                },
+                uniquingKeysWith: { $0.processIdentifier < $1.processIdentifier ? $0 : $1 }
+            )
             let myPID = ProcessInfo.processInfo.processIdentifier
 
             var appsByPID: [pid_t: AudioApp] = [:]
@@ -220,20 +284,28 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
                 // Try to find the parent app (for helper processes like Safari Graphics and Media)
                 let directApp = runningAppsByPID[pid]
 
-                // Check if it's a real app bundle (.app), not an XPC service (.xpc)
-                let isRealApp = directApp?.bundleURL?.pathExtension == "app"
-                let resolvedApp = isRealApp ? directApp : findResponsibleApp(for: pid, in: runningAppsByPID)
+                let enclosingAppURL = Self.topLevelAppBundleURL(directApp?.bundleURL ?? Self.executableURL(for: pid))
+                let isRealApp = Self.isTopLevelAppBundle(directApp?.bundleURL)
+                let resolvedApp = isRealApp
+                    ? directApp
+                    : enclosingAppURL.flatMap { topLevelAppsByURL[$0.path] }
+                        ?? findResponsibleApp(for: pid, in: runningAppsByPID)
                 let parentPID = resolvedApp?.processIdentifier ?? pid
-                let isHelper = parentPID != pid
+                let isHelper = parentPID != pid || (enclosingAppURL != nil && !isRealApp)
 
-                // Use resolved app's info, fall back to Core Audio bundle ID
+                // A nested helper's own metadata points at its generic icon, not the enclosing app.
+                let parentBundle = resolvedApp == nil ? enclosingAppURL.flatMap(Bundle.init(url:)) : nil
                 let name = resolvedApp?.localizedName
+                    ?? (parentBundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                    ?? (parentBundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                    ?? enclosingAppURL?.deletingPathExtension().lastPathComponent
                     ?? objectID.readProcessBundleID()?.components(separatedBy: ".").last
                     ?? "Unknown"
                 let icon = resolvedApp?.icon
+                    ?? enclosingAppURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
                     ?? NSImage(systemSymbolName: "app.fill", accessibilityDescription: nil)
                     ?? NSImage()
-                let bundleID = resolvedApp?.bundleIdentifier ?? objectID.readProcessBundleID()
+                let bundleID = resolvedApp?.bundleIdentifier ?? parentBundle?.bundleIdentifier ?? objectID.readProcessBundleID()
 
                 // Skip system daemons (siri, coreaudio, etc.) - they shouldn't appear in the apps list
                 if isSystemDaemon(bundleID: bundleID, name: name) { continue }
@@ -268,7 +340,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             // Update per-process listeners
             updateProcessListeners(for: processIDs)
 
-            let sorted = appsByPID.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            let sorted = Self.groupRunningApps(Array(appsByPID.values), bundleIDs: &appIDsByBundle)
 
             // Only fire callback if the app list actually changed (avoids churn from periodic refresh)
             let oldSet = Set(activeApps.map { AppFingerprint(pid: $0.id, objectIDs: $0.processObjectIDs) })

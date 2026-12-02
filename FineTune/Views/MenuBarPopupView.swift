@@ -46,8 +46,6 @@ struct MenuBarPopupView: View {
     /// Debounce EQ toggle to prevent rapid clicks during animation
     @State private var isEQAnimating = false
 
-    /// Track popup visibility to pause VU meter polling when hidden
-    @State private var isPopupVisible = true
 
     /// Error message shown when AutoEQ profile import fails
     @State private var autoEQImportError: String?
@@ -204,7 +202,6 @@ struct MenuBarPopupView: View {
             guard let window = notification.object as? NSWindow,
                   String(describing: type(of: window)).contains("FluidMenuBarExtra")
             else { return }
-            isPopupVisible = true
             popupVisibility.isVisible = true
             audioEngine.bluetoothDeviceMonitor.refresh()
             syncNavOrder()
@@ -217,7 +214,6 @@ struct MenuBarPopupView: View {
             guard let window = notification.object as? NSWindow,
                   String(describing: type(of: window)).contains("FluidMenuBarExtra")
             else { return }
-            isPopupVisible = false
             popupVisibility.isVisible = false
             hasKeyboardEngaged = false
             selectedRow = nil
@@ -861,10 +857,11 @@ struct MenuBarPopupView: View {
     @ViewBuilder
     private func activeAppRow(app: AudioApp, displayableApp: DisplayableApp, userPresets: [UserEQPreset], scrollProxy: ScrollViewProxy) -> some View {
         if let deviceUID = audioEngine.getDeviceUID(for: app) {
-            AppRowWithLevelPolling(
+            AppRow(
                 app: app,
                 volume: audioEngine.getVolume(for: app),
-                isMuted: audioEngine.getMute(for: app),
+                audioLevel: { audioEngine.getAudioLevel(for: app) },
+                isMeterActive: popupVisibility.isVisible,
                 devices: sortedDevices,
                 deviceIconOverrides: audioEngine.settingsManager.deviceIconOverrides,
                 selectedDeviceUID: deviceUID,
@@ -872,12 +869,11 @@ struct MenuBarPopupView: View {
                 isFollowingDefault: audioEngine.isFollowingDefault(for: app),
                 defaultDeviceUID: deviceVolumeMonitor.defaultDeviceUID,
                 deviceSelectionMode: audioEngine.getDeviceSelectionMode(for: app),
+                isMuted: audioEngine.getMute(for: app),
                 boost: audioEngine.getBoost(for: app),
                 onBoostChange: { boost in
                     audioEngine.setBoost(for: app, to: boost)
                 },
-                getAudioLevel: { audioEngine.getAudioLevel(for: app) },
-                isPopupVisible: isPopupVisible,
                 onVolumeChange: { volume in
                     audioEngine.setVolume(for: app, to: volume)
                 },
@@ -1443,7 +1439,9 @@ struct MenuBarPopupView: View {
     /// Activates an app, bringing it to foreground and restoring minimized windows
     private func activateApp(pid: pid_t, bundleID: String?) {
         // Step 1: Always activate via NSRunningApplication (reliable for non-minimized)
-        let runningApp = NSWorkspace.shared.runningApplications.first { $0.processIdentifier == pid }
+        let runningApp = NSWorkspace.shared.runningApplications.first { app in
+            app.processIdentifier == pid || (bundleID != nil && app.bundleIdentifier == bundleID)
+        }
         runningApp?.activate()
 
         // Step 2: Try to restore minimized windows via AppleScript
@@ -1492,7 +1490,6 @@ struct MenuBarPopupView: View {
                 AppRow(
                     app: app,
                     volume: Float.random(in: 0.5...1.5),
-                    audioLevel: Float.random(in: 0...0.7),
                     devices: MockData.sampleDevices,
                     selectedDeviceUID: MockData.sampleDevices[0].uid,
                     isMuted: false,
